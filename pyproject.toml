@@ -15,6 +15,8 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pydantic-settings>=2.6",
+    "nltk>=3.10.4",
+    "rank-bm25>=0.2.2",
 ]
 
 [project.optional-dependencies]
@@ -30,3 +32,7 @@ pythonpath = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]

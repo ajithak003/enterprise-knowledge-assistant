@@ -1,0 +1,33 @@
+
+{
+  "version": "1.0",
+  "judgment_policy": "A chunk is relevant only if it provides evidence that helps answer the specific query.",
+  "queries": [
+    {
+      "query_id": "Q1",
+      "query": "How do I define and call a function in Python?",
+      "relevant_chunk_ids": [
+        "548930b6-424f-5c01-8113-8601f692f496"
+      ]
+    },
+    {
+      "query_id": "Q2",
+      "query": "How do I handle exceptions in Python?",
+      "relevant_chunk_ids": [
+        "22d02ce2-e121-5837-b699-5cfe4f1239d6",
+        "79dfebd6-e5d8-54e0-95fb-003a85357840",
+        "51df144f-db85-54df-819b-20925c54cab4"
+      ]
+    },
+    {
+      "query_id": "Q3",
+      "query": "How do I work with lists in Python?",
+      "relevant_chunk_ids": [
+        "62c27ebd-d99b-5a21-84bb-a22c8d9d76a7",
+        "7b85e523-917e-5f11-91ff-9c0d10b21f94",
+        "43556171-98b1-5076-983c-6fed828210f7",
+        "cae34c9a-0b4d-59aa-95cc-aab7583f487b"
+      ]
+    }
+  ]
+}

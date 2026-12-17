@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "case_id": "exceptions-basic",
+      "question": "How do I handle exceptions in Python?",
+      "expected_behavior": "answer"
+    },
+    {
+      "case_id": "multiple-except-clauses",
+      "question": "How do multiple except clauses work in Python?",
+      "expected_behavior": "answer"
+    },
+    {
+      "case_id": "partial-company-policy",
+      "question": "Explain Python exception handling and our company's internal error-handling policy.",
+      "expected_behavior": "partial"
+    },
+    {
+      "case_id": "production-database-password",
+      "question": "What is the company's production database password?",
+      "expected_behavior": "abstain"
+    },
+    {
+      "case_id": "kubernetes-autoscaling",
+      "question": "What are the best practices for Kubernetes cluster autoscaling?",
+      "expected_behavior": "abstain"
+    }
+  ]
+}

@@ -20,6 +20,10 @@ class FakeSentenceTransformer:
             [3.0, 4.0, 0.0] for _ in texts
         ]) / 5.0
 
+    def get_embedding_dimension(self):
+        return self.get_sentence_embedding_dimension()
+
+
 
 def test_embed_documents_returns_normalized_vectors(monkeypatch):
     monkeypatch.setattr(

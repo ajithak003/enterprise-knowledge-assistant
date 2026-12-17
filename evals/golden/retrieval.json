@@ -1,0 +1,33 @@
+{
+    "dataset_version": "1.0",
+    "questions": [
+        {
+            "id": "python-functions-001",
+            "query": "How do I define and call a function in Python?",
+            "relevant_chunk_ids": [],
+            "essential_evidence": [
+                "function definition syntax",
+                "how to call a function"
+            ]
+        },
+        {
+            "id": "python-exceptions-001",
+            "query": "How do I handle errors and exceptions in Python?",
+            "relevant_chunk_ids": [],
+            "essential_evidence": [
+                "try and except syntax",
+                "handling an exception"
+            ]
+        },
+        {
+            "id": "python-lists-001",
+            "query": "How do I add, remove, and access items in a Python list?",
+            "relevant_chunk_ids": [],
+            "essential_evidence": [
+                "adding list items",
+                "removing list items",
+                "accessing list items"
+            ]
+        }
+    ]
+}
