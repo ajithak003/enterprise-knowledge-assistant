@@ -16,7 +16,7 @@ from knowledge_assistant.retrieval.hybrid_retriever import HybridRetriever
 
 
 def main() -> None:
-    question = "How do multiple except clauses work in Python?"
+    question = "How to play cricket ?"
 
     client = QdrantClient(url=settings.qdrant_url)
     encoder = None

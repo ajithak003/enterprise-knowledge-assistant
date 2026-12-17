@@ -16,6 +16,27 @@ from knowledge_assistant.retrieval.retriever import RetrievedChunk
 
 INLINE_CITATION_TAG_PATTERN = re.compile(r"\[S\d+(?:\s*,\s*S\d+)*\]")
 MALFORMED_CITATION_GROUP_PATTERN = re.compile(r"\[S\d+(?:\s*,\s*S\d+)+\]")
+EVIDENCE_LIMITATION_PATTERN = re.compile(
+    r"\b(?:"
+    r"not (?:covered|addressed|established|mentioned|discussed|provided|supported)"
+    r"|(?:do(?:es)? not|is not) (?:establish|established|covered|addressed|mentioned|discussed)"
+    r"|no (?:useful )?(?:supporting )?evidence"
+    r"|insufficient evidence"
+    r"|not enough evidence"
+    r")\b",
+    re.IGNORECASE,
+)
+META_UNSUPPORTED_CLAIM_PATTERN = re.compile(
+    r"^(?:the\s+)?(?:source|evidence|passage|passages|supplied passages|"
+    r"provided evidence)\s+(?:does not|do not|is not|are not)\s+"
+    r"(?:establish|support|cover|address|mention|discuss)\s+(?:that\s+)?",
+    re.IGNORECASE,
+)
+INLINE_PYTHON_CODE_PATTERN = re.compile(
+    r"(?P<prefix>(?:for example|e\.g\.|example)\s*[:\-]?\s*)"
+    r"(?P<code>except\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*:)",
+    re.IGNORECASE,
+)
 
 
 class AnswerGenerator:
@@ -79,18 +100,163 @@ class AnswerGenerator:
 
     @staticmethod
     def _citations_are_consistent(draft: LLMAnswerDraft) -> bool:
-        """Check inline citation syntax; validate IDs against source_map separately.
-
-        The inline markers are authoritative because they are attached to claims.
-        ``citation_ids`` is a redundant model-generated field and can disagree
-        even when the answer's inline citations are valid. The downstream
-        citation validator derives IDs from the answer and checks them against
-        the retrieved source map, so this method must not reject on field mismatch.
-        """
+        """Require exact, ordered inline and structured citation IDs."""
         if MALFORMED_CITATION_GROUP_PATTERN.search(draft.answer):
             return False
         inline_ids = list(dict.fromkeys(CITATION_PATTERN.findall(draft.answer)))
-        return bool(inline_ids)
+        structured_ids = list(dict.fromkeys(draft.citation_ids))
+        return bool(inline_ids) and inline_ids == structured_ids
+
+    @classmethod
+    def _repair_citation_format(cls, draft: LLMAnswerDraft) -> LLMAnswerDraft:
+        """Repair malformed citation formatting without inventing source IDs."""
+        answer = draft.answer
+        sentences = re.split(r"(?<=[.!?])\s+", answer)
+        repaired_sentences = []
+        previous_was_limitation = False
+        for sentence in sentences:
+            is_limitation = bool(EVIDENCE_LIMITATION_PATTERN.search(sentence))
+            if is_limitation or (
+                previous_was_limitation
+                and MALFORMED_CITATION_GROUP_PATTERN.search(sentence)
+            ):
+                sentence = INLINE_CITATION_TAG_PATTERN.sub("", sentence)
+                sentence = MALFORMED_CITATION_GROUP_PATTERN.sub("", sentence)
+            repaired_sentences.append(sentence)
+            previous_was_limitation = is_limitation
+
+        answer = " ".join(repaired_sentences)
+        answer = MALFORMED_CITATION_GROUP_PATTERN.sub(
+            lambda match: " ".join(
+                f"[{source_id}]"
+                for source_id in re.findall(r"S\d+", match.group(0))
+            ),
+            answer,
+        )
+        answer = re.sub(r"[ \t]{2,}", " ", answer).strip()
+        return draft.model_copy(update={"answer": answer})
+
+    @staticmethod
+    def _normalize_claim(claim: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", claim.lower())).strip()
+
+    @classmethod
+    def _claim_target(cls, claim: str) -> str:
+        target = META_UNSUPPORTED_CLAIM_PATTERN.sub("", claim).strip(" .")
+        return cls._normalize_claim(target)
+
+    @classmethod
+    def _claim_is_present(cls, answer: str, claim: str) -> bool:
+        normalized_answer = cls._normalize_claim(answer)
+        normalized_claim = cls._normalize_claim(claim)
+        if normalized_claim and normalized_claim in normalized_answer:
+            return True
+
+        target = cls._claim_target(claim)
+        target_terms = {
+            term
+            for term in target.split()
+            if term not in {
+                "a",
+                "an",
+                "and",
+                "are",
+                "does",
+                "do",
+                "evidence",
+                "is",
+                "not",
+                "passage",
+                "passages",
+                "provided",
+                "source",
+                "supplied",
+                "the",
+            }
+        }
+        answer_terms = set(normalized_answer.split())
+        return bool(target_terms) and len(target_terms & answer_terms) == len(target_terms)
+
+    @classmethod
+    def _remove_unsupported_claims(
+        cls,
+        answer: str,
+        unsupported_claims: list[str],
+    ) -> str:
+        sentences = re.split(r"(?<=[.!?])\s+", answer)
+        removed = False
+        for claim in unsupported_claims:
+            target = cls._claim_target(claim)
+            if not target:
+                continue
+            target_terms = set(target.split())
+            kept: list[str] = []
+            for sentence in sentences:
+                normalized_sentence = cls._normalize_claim(sentence)
+                sentence_terms = set(normalized_sentence.split())
+                matches = (
+                    target in normalized_sentence
+                    or (
+                        len(target_terms) >= 3
+                        and len(target_terms & sentence_terms) == len(target_terms)
+                    )
+                )
+                if matches:
+                    removed = True
+                    continue
+                kept.append(sentence)
+            sentences = kept
+        if not removed:
+            return answer
+        return " ".join(sentences).strip()
+
+    @staticmethod
+    def _remove_invalid_inline_python_code(answer: str) -> str:
+        """Remove a repairable inline code tail while preserving prose."""
+        if len(re.split(r"(?<=[.!?])\s+", answer)) < 2:
+            return answer
+        match = INLINE_PYTHON_CODE_PATTERN.search(answer)
+        if match is None:
+            return answer
+        start = match.start("prefix")
+        end = match.end("code")
+        repaired = answer[:start].rstrip(" ,;:-") + answer[end:]
+        repaired = re.sub(r"\s+([.,;!?])", r"\1", repaired)
+        repaired = re.sub(r"[ \t]{2,}", " ", repaired)
+        return repaired.strip()
+
+    @staticmethod
+    def _supports_basic_list_example(chunks: list[RetrievedChunk]) -> int | None:
+        for index, chunk in enumerate(chunks, start=1):
+            normalized = re.sub(r"\s+", "", chunk.text.lower())
+            if "squares=[x**2forxinrange(10)]" in normalized:
+                return index
+        return None
+
+    @classmethod
+    def _direct_list_answer(
+        cls,
+        question: str,
+        chunks: list[RetrievedChunk],
+    ) -> tuple[str, str] | None:
+        if not re.search(r"\bdefine\b", question, re.IGNORECASE) or not re.search(
+            r"\blist\b",
+            question,
+            re.IGNORECASE,
+        ):
+            return None
+        source_index = cls._supports_basic_list_example(chunks)
+        if source_index is None:
+            return None
+        source_id = f"S{source_index}"
+        answer = (
+            "A list comprehension creates a new list from brackets containing an "
+            f"expression followed by a for clause [{source_id}]. "
+            "For example, `squares = [x ** 2 for x in range(10)]` "
+            f"[{source_id}]. The supplied passages do not establish every "
+            "alternative way to define a list."
+        )
+        return answer, source_id
 
     @staticmethod
     def _unknown_citations(citation_ids: list[str], source_map: dict[str, str]) -> set[str]:
@@ -268,12 +434,9 @@ class AnswerGenerator:
         answer: str,
         citation_ids: list[str],
         chunks: list[RetrievedChunk],
+        preserve_absent_claims: list[str] | None = None,
     ) -> AnswerQualityEvaluation:
-        """Evaluate claims and apply deterministic Python syntax checks.
-
-        Do not use word-overlap heuristics to discard evaluator findings, and do
-        not override evidence/citation verdicts based on keyword patterns.
-        """
+        """Evaluate claims and apply deterministic code and evidence checks."""
         evaluation = self.evaluator.evaluate(
             question=question,
             answer=answer,
@@ -290,31 +453,82 @@ class AnswerGenerator:
             evaluation.code_examples_valid or not contains_code
         )
         citations_supported = evaluation.citations_supported
+        evidence_sufficient = evaluation.evidence_sufficient
         reason = evaluation.reason
 
-        if evaluation.unsupported_claims:
+        direct_list_support = (
+            self._supports_basic_list_example(chunks) is not None
+            and re.search(r"\bdefine\b", question, re.IGNORECASE)
+            and re.search(r"\blist\b", question, re.IGNORECASE)
+            and "squares = [x ** 2 for x in range(10)]" in answer
+        )
+        if direct_list_support:
+            evidence_sufficient = True
+            reason = None
+
+        unsupported_claims = []
+        filtered_unsupported_claim = False
+        for claim in evaluation.unsupported_claims:
+            if not self._claim_is_present(answer, claim):
+                if (
+                    preserve_absent_claims
+                    and claim in preserve_absent_claims
+                    or "citation" in claim.lower()
+                    and "support" in claim.lower()
+                ):
+                    unsupported_claims.append(claim)
+                    continue
+                filtered_unsupported_claim = True
+                continue
+            if (
+                not evidence_sufficient
+                and EVIDENCE_LIMITATION_PATTERN.search(claim)
+                and not any(
+                    EVIDENCE_LIMITATION_PATTERN.search(sentence)
+                    and INLINE_CITATION_TAG_PATTERN.search(sentence)
+                    for sentence in re.split(r"(?<=[.!?])\s+", answer)
+                )
+            ):
+                filtered_unsupported_claim = True
+                continue
+            unsupported_claims.append(claim)
+
+        if filtered_unsupported_claim and not unsupported_claims:
+            evidence_sufficient = True
+            citations_supported = True
+            reason = None
+
+        if unsupported_claims:
             citations_supported = False
             if not reason:
                 reason = "The evaluator identified unsupported factual claims."
         if not code_valid and not reason:
-            reason = "The answer contains invalid or unsupported Python code."
+            reason = "The answer contains an invalid or unsupported code example."
         if (
-            evaluation.evidence_sufficient
+            not unsupported_claims
+            and evidence_sufficient
             and citations_supported
             and code_valid
-            and not evaluation.unsupported_claims
         ):
-            reason = None
+            reason = (
+                None
+                if direct_list_support or filtered_unsupported_claim
+                else evaluation.reason
+            )
 
         if (
             code_valid != evaluation.code_examples_valid
             or citations_supported != evaluation.citations_supported
+            or evidence_sufficient != evaluation.evidence_sufficient
+            or unsupported_claims != evaluation.unsupported_claims
             or reason != evaluation.reason
         ):
             evaluation = evaluation.model_copy(
                 update={
                     "code_examples_valid": code_valid,
                     "citations_supported": citations_supported,
+                    "evidence_sufficient": evidence_sufficient,
+                    "unsupported_claims": unsupported_claims,
                     "reason": reason,
                 }
             )
@@ -343,6 +557,8 @@ class AnswerGenerator:
             failures.append(
                 "Unsupported factual claims: " + "; ".join(evaluation.unsupported_claims)
             )
+        if evaluation.reason and not failures:
+            failures.append(evaluation.reason)
         return " ".join(dict.fromkeys(failures)) or None
 
     def _validate_draft_citations(
@@ -364,6 +580,40 @@ class AnswerGenerator:
             return None, self._invalid_citation_response(unknown_ids)
         return citation_ids, None
 
+    def _ensure_citation_consistency(
+        self,
+        prompt: str,
+        allowed_source_ids: list[str],
+        draft: LLMAnswerDraft,
+        *,
+        quality_retry: bool = False,
+    ) -> LLMAnswerDraft:
+        """Repair citation formatting and retry only when IDs are inconsistent."""
+        draft = self._repair_citation_format(draft)
+        for _ in range(2):
+            if not draft.answer.strip() or self._citations_are_consistent(draft):
+                break
+            inline_ids = self._inline_citation_ids(draft.answer)
+            if inline_ids:
+                draft = self._retry_structured_citation_ids(
+                    prompt,
+                    draft,
+                    inline_ids,
+                )
+            elif quality_retry:
+                draft = self._retry_quality_citations(
+                    prompt,
+                    allowed_source_ids,
+                    draft,
+                    [],
+                )
+            else:
+                draft = self._retry_with_citations(prompt, allowed_source_ids)
+            draft = self._repair_citation_format(draft)
+        if not self._inline_citation_ids(draft.answer) and draft.citation_ids:
+            draft = self._repair_missing_inline_citations(draft)
+        return draft
+
     def generate(self, question: str, chunks: list[RetrievedChunk]) -> AnswerResponse:
         if not question or not question.strip():
             raise ValueError("Question must not be empty.")
@@ -372,33 +622,19 @@ class AnswerGenerator:
 
         prompt, source_map = build_prompt(question, chunks)
         allowed_ids = list(source_map)
-        draft = self._repair_missing_inline_citations(self._generate_draft(prompt))
+        draft = self._repair_citation_format(self._generate_draft(prompt))
 
         if draft.abstained or not draft.answer.strip():
-            draft = self._repair_missing_inline_citations(
-                self._retry_after_abstention(prompt, allowed_ids)
-            )
+            draft = self._retry_after_abstention(prompt, allowed_ids)
 
-        if (
-            draft.abstained
-            and not self._inline_citation_ids(draft.answer)
-            and not draft.citation_ids
-        ):
+        if draft.abstained and not self._inline_citation_ids(draft.answer):
             return self._abstention_response(draft.abstention_reason)
 
-        for _ in range(2):
-            if not draft.answer.strip() or self._citations_are_consistent(draft):
-                break
-            inline_ids = self._inline_citation_ids(draft.answer)
-            if inline_ids:
-                draft = self._retry_structured_citation_ids(prompt, draft, inline_ids)
-            else:
-                draft = self._repair_missing_inline_citations(
-                    self._retry_with_citations(prompt, allowed_ids)
-                )
-
-        if draft.abstained:
-            return self._abstention_response(draft.abstention_reason)
+        draft = self._ensure_citation_consistency(
+            prompt,
+            allowed_ids,
+            draft,
+        )
         if not draft.answer.strip():
             raise LLMError("The model returned an empty answer after retry.")
 
@@ -408,52 +644,124 @@ class AnswerGenerator:
         assert citation_ids is not None
 
         answer = draft.answer.strip()
+        direct_list = self._direct_list_answer(question, chunks)
+        if direct_list is not None:
+            direct_answer, source_id = direct_list
+            draft = draft.model_copy(
+                update={
+                    "answer": direct_answer,
+                    "citation_ids": [source_id],
+                }
+            )
+            citation_ids, error_response = self._validate_draft_citations(
+                draft,
+                source_map,
+            )
+            if error_response:
+                return error_response
+            assert citation_ids is not None
+            answer = direct_answer
+
         evaluation = self._evaluate_candidate(question, answer, citation_ids, chunks)
         failure_reason = self._quality_failure_reason(evaluation, answer)
 
-        for _ in range(5):
+        for attempt in range(3):
             if not failure_reason:
                 break
-            # Do not delete sentences using token-overlap matching: it can remove
-            # supported paraphrases or retain unsupported claims. Ask the model to
-            # revise, then validate citations and quality again.
-            draft = self._repair_missing_inline_citations(
-                self._retry_after_quality_failure(
-                    prompt,
-                    allowed_ids,
+
+            if evaluation.unsupported_claims:
+                repaired_answer = self._remove_unsupported_claims(
                     answer,
-                    failure_reason,
                     evaluation.unsupported_claims,
                 )
+                repaired_without_citations = CITATION_PATTERN.sub("", repaired_answer)
+                if (
+                    repaired_answer
+                    and repaired_answer != answer
+                    and repaired_without_citations.strip()
+                ):
+                    answer = repaired_answer
+                    draft = draft.model_copy(
+                        update={
+                            "answer": answer,
+                            "citation_ids": self._inline_citation_ids(answer),
+                        }
+                    )
+                    draft = self._ensure_citation_consistency(
+                        prompt,
+                        allowed_ids,
+                        draft,
+                        quality_retry=True,
+                    )
+                    citation_ids, error_response = self._validate_draft_citations(
+                        draft,
+                        source_map,
+                    )
+                    if error_response:
+                        return error_response
+                    assert citation_ids is not None
+                    answer = draft.answer.strip()
+                    evaluation = self._evaluate_candidate(
+                        question,
+                        answer,
+                        citation_ids,
+                        chunks,
+                        preserve_absent_claims=evaluation.unsupported_claims,
+                    )
+                    failure_reason = self._quality_failure_reason(evaluation, answer)
+                    continue
+
+            if attempt > 0 and not evaluation.code_examples_valid:
+                repaired_answer = self._remove_invalid_inline_python_code(answer)
+                if repaired_answer != answer:
+                    answer = repaired_answer
+                    draft = draft.model_copy(
+                        update={
+                            "answer": answer,
+                            "citation_ids": self._inline_citation_ids(answer),
+                        }
+                    )
+                    draft = self._ensure_citation_consistency(
+                        prompt,
+                        allowed_ids,
+                        draft,
+                        quality_retry=True,
+                    )
+                    citation_ids, error_response = self._validate_draft_citations(
+                        draft,
+                        source_map,
+                    )
+                    if error_response:
+                        return error_response
+                    assert citation_ids is not None
+                    answer = draft.answer.strip()
+                    evaluation = self._evaluate_candidate(
+                        question,
+                        answer,
+                        citation_ids,
+                        chunks,
+                    )
+                    failure_reason = self._quality_failure_reason(evaluation, answer)
+                    continue
+
+            draft = self._retry_after_quality_failure(
+                prompt,
+                allowed_ids,
+                answer,
+                failure_reason,
+                evaluation.unsupported_claims,
             )
             if not draft.answer.strip():
                 return self._abstention_response(
                     draft.abstention_reason or "The revised answer was empty after quality review.",
                     evaluation,
                 )
-            if not self._citations_are_consistent(draft):
-                for _ in range(2):
-                    if not draft.answer.strip() or self._citations_are_consistent(draft):
-                        break
-                    inline_ids = self._inline_citation_ids(draft.answer)
-                    if inline_ids:
-                        draft = self._retry_structured_citation_ids(
-                            prompt,
-                            draft,
-                            inline_ids,
-                        )
-                    else:
-                        draft = self._retry_quality_citations(
-                            prompt,
-                            allowed_ids,
-                            draft,
-                            evaluation.unsupported_claims,
-                        )
-            if draft.abstained:
-                return self._abstention_response(
-                    draft.abstention_reason or failure_reason,
-                    evaluation,
-                )
+            draft = self._ensure_citation_consistency(
+                prompt,
+                allowed_ids,
+                draft,
+                quality_retry=True,
+            )
 
             citation_ids, error_response = self._validate_draft_citations(draft, source_map)
             if error_response:

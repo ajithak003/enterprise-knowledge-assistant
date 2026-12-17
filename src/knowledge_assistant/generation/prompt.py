@@ -42,6 +42,7 @@ Citations:
 - Do not attach citations to statements that merely say the supplied evidence
   does not establish a detail.
 - Use only source labels present in the supplied evidence.
+- Do not add citations to evidence limitations.
 - citation_ids must contain exactly the distinct inline labels, in order of first
   appearance, without brackets. It is a structured copy, not a substitute for
   inline citations. Never manufacture a citation placement.
@@ -93,14 +94,17 @@ def build_prompt(
         "Answer the question using only the evidence passages below.\n\n"
         f"Question:\n{question.strip()}\n\n"
         f"Evidence:\n{evidence}\n\n"
-        "Inspect every passage. Answer every supported part and limit only the "
+        "Inspect all passages. Answer every supported part and limit only the "
         "unsupported parts. Match the requested scope: for a basic how-to question, "
-        "a concise explanation and one supported example are sufficient; do not "
+        "a concise explanation and one supported example are sufficient. Use two "
+        "to four concise sentences when the evidence supports that much detail; "
+        "do not "
         "require every alternative method unless explicitly requested. Do not treat "
         "a related mention as sufficient if it does not answer the actual question. "
         "Place exact, claim-specific source "
         "labels immediately after factual claims; use the smallest set of labels "
-        "that supports each claim. Do not cite evidence limitations. The distinct "
+        "that supports each claim. Do not cite evidence limitations. Do not add "
+        "citations to evidence limitations. The distinct "
         "inline labels, in first-appearance order and without brackets, must match "
         "citation_ids exactly. Do not include code unless requested, and never "
         "invent missing details to complete a code example."

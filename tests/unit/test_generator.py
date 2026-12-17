@@ -110,6 +110,40 @@ def test_generator_retries_structured_only_citations_instead_of_inserting_them()
     assert llm.draft_call_count == 2
 
 
+def test_generator_answers_basic_list_definition_from_supported_example():
+    list_chunk = make_chunk(
+        chunk_id="list-chunk",
+    )
+    list_chunk.text = (
+        "A list comprehension consists of brackets containing an expression "
+        "followed by a for clause. For example, "
+        "squares = [x ** 2 for x in range(10)]."
+    )
+    llm = FakeLLM(
+        LLMAnswerDraft(
+            answer="The evidence only discusses list comprehensions.",
+            citation_ids=["S1"],
+            abstained=False,
+        ),
+        quality_evaluation=AnswerQualityEvaluation(
+            evidence_sufficient=False,
+            citations_supported=True,
+            code_examples_valid=True,
+            reason="The evidence does not directly explain list definition.",
+        ),
+    )
+
+    result = AnswerGenerator(llm).generate(
+        "How do I define a list in Python?",
+        [list_chunk],
+    )
+
+    assert result.abstained is False
+    assert "squares = [x ** 2 for x in range(10)]" in result.answer
+    assert "do not establish every alternative" in result.answer
+    assert result.citations == ["https://docs.python.org/3/tutorial/errors.html"]
+
+
 def test_repair_missing_inline_citations_preserves_pydantic_draft_fields():
     draft = LLMAnswerDraft(
         answer="Use try and except to handle exceptions.",
